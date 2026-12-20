@@ -1,6 +1,7 @@
 import type { PluginClientContext } from "@getpaseo/plugin/client";
-import { buildNewChatSystemPrompt, excerpt, type ChatTurn } from "./format";
+import { buildNewChatSystemPrompt, excerpt, formatAnnotations, type ChatTurn } from "./format";
 import { logError } from "./log";
+import type { AnnotationStore } from "./store";
 
 type PaseoApi = PluginClientContext["paseo"];
 
@@ -9,6 +10,31 @@ export type SendBehavior = "interrupt" | "steer" | "queue";
 
 /** Long enough for any turn; the wait ends early when the agent needs attention. */
 const QUEUE_WAIT_MS = 6 * 60 * 60 * 1000;
+
+const sendingAgents = new Set<string>();
+
+/** Sends all pending annotations for `agentId` once, marking them sent on success. */
+export async function sendPendingAnnotations(
+  paseo: PaseoApi,
+  store: AnnotationStore,
+  agentId: string,
+  behavior: SendBehavior,
+): Promise<"sent" | "queued" | "empty" | "busy"> {
+  if (sendingAgents.has(agentId)) return "busy";
+  const pending = store.pending(agentId);
+  if (pending.length === 0) return "empty";
+  sendingAgents.add(agentId);
+  try {
+    const outcome = await sendMessage(paseo, agentId, formatAnnotations(pending), behavior);
+    await store.markSent(
+      agentId,
+      pending.map((annotation) => annotation.id),
+    );
+    return outcome;
+  } finally {
+    sendingAgents.delete(agentId);
+  }
+}
 
 /**
  * Sends `text` as an ordinary user message, the way the composer would with

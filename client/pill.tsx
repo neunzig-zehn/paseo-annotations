@@ -5,14 +5,15 @@ import type {
 } from "@getpaseo/plugin/client";
 import { usePaseo } from "@getpaseo/plugin/client";
 import { Icon, ScrollView, TextInput, useToast } from "@getpaseo/plugin/client/react-native";
+import { Shortcut } from "@getpaseo/plugin/client/ui";
 import { useMemo, useState, useSyncExternalStore, type ComponentType, type ReactNode } from "react";
 import { Platform, Pressable, Text, View, type PressableStateCallbackType } from "react-native";
 import type { Annotation } from "../shared/annotations";
-import { sendMessage } from "./actions";
+import { sendPendingAnnotations } from "./actions";
 import type { AgentObserver } from "./agents";
-import { annotationLabel, excerpt, formatAnnotations } from "./format";
+import { annotationLabel, excerpt } from "./format";
 import type { AnnotationStore } from "./store";
-import { collapseParent, defaultSendBehavior, editAnnotationInChat } from "./web";
+import { collapseParent, defaultSendBehavior, editAnnotationInChat, shortcutLabel } from "./web";
 import { BADGE_COLOR } from "./web/theme";
 
 type Theme = PluginButtonContentProps["theme"];
@@ -34,8 +35,12 @@ function NoIcon() {
  * agent has annotations waiting for its next message. It opens a panel built
  * like the Tasks and Subagents panels.
  */
-export function createComposerPills(client: PluginClientContext, store: AnnotationStore): ComposerPills {
-  const Content = createAnnotationsPanel(store);
+export function createComposerPills(
+  client: PluginClientContext,
+  store: AnnotationStore,
+  shortcutsEnabled = false,
+): ComposerPills {
+  const Content = createAnnotationsPanel(store, shortcutsEnabled);
   const pills = new Map<string, { registration: PluginButtonRegistration; workspaceId: string; count: number }>();
   let disposed = false;
 
@@ -83,7 +88,10 @@ export function createComposerPills(client: PluginClientContext, store: Annotati
   };
 }
 
-function createAnnotationsPanel(store: AnnotationStore): ComponentType<PluginButtonContentProps> {
+function createAnnotationsPanel(
+  store: AnnotationStore,
+  shortcutsEnabled: boolean,
+): ComponentType<PluginButtonContentProps> {
   const subscribe = (listener: () => void) => store.subscribe(listener);
   const none: readonly Annotation[] = [];
 
@@ -107,10 +115,9 @@ function createAnnotationsPanel(store: AnnotationStore): ComponentType<PluginBut
       if (sending || pending.length === 0) return;
       setSending(true);
       try {
-        const outcome = await sendMessage(paseo, agentId, formatAnnotations(pending), defaultSendBehavior());
-        await store.markSent(agentId, pending.map((annotation) => annotation.id));
+        const outcome = await sendPendingAnnotations(paseo, store, agentId, defaultSendBehavior());
         if (outcome === "queued") toast.show("Queued, sends when the current turn ends");
-        close();
+        if (outcome === "sent" || outcome === "queued") close();
       } catch (error) {
         report("Could not send the annotations")(error);
       } finally {
@@ -119,6 +126,7 @@ function createAnnotationsPanel(store: AnnotationStore): ComponentType<PluginBut
     };
 
     const busy = sending || pending.length === 0;
+    const sendShortcut = shortcutsEnabled ? shortcutLabel("send") : null;
     return (
       <View style={styles.panel}>
         <ScrollView style={styles.list}>
@@ -164,7 +172,10 @@ function createAnnotationsPanel(store: AnnotationStore): ComponentType<PluginBut
             style={(state) => [styles.button, state.pressed && styles.pressed, busy && styles.disabled]}
           >
             {(state) => (
-              <Text style={isHovered(state) ? styles.ghostTextHovered : styles.ghostText}>Clear all</Text>
+              <>
+                <Text style={isHovered(state) ? styles.ghostTextHovered : styles.ghostText}>Clear all</Text>
+                {shortcutsEnabled && typeof Shortcut === "function" ? <Shortcut action="clear" /> : null}
+              </>
             )}
           </Pressable>
           <Pressable
@@ -175,6 +186,12 @@ function createAnnotationsPanel(store: AnnotationStore): ComponentType<PluginBut
             style={(state) => [styles.button, styles.primary, state.pressed && styles.pressed, busy && styles.disabled]}
           >
             <Text style={styles.primaryText}>{sending ? "Sending…" : "Send now"}</Text>
+            {sendShortcut ? (
+              <View style={styles.primaryShortcut}>
+                <View style={styles.primaryShortcutBackdrop} />
+                <Text style={styles.primaryShortcutText}>{sendShortcut}</Text>
+              </View>
+            ) : null}
           </Pressable>
         </View>
       </View>
@@ -345,6 +362,8 @@ function createStyles(theme: Theme) {
       paddingVertical: 4,
     },
     button: {
+      flexDirection: "row" as const,
+      gap: 6,
       minHeight: 32,
       paddingHorizontal: 12,
       borderRadius: 12,
@@ -356,6 +375,28 @@ function createStyles(theme: Theme) {
     primary: { backgroundColor: colors.accent, borderColor: colors.accent },
     pressed: { opacity: 0.85 },
     primaryText: { fontSize: 14, color: colors.accentForeground },
+    primaryShortcut: {
+      position: "relative" as const,
+      paddingHorizontal: 5,
+      paddingVertical: 1,
+      borderRadius: 5,
+      overflow: "hidden" as const,
+    },
+    primaryShortcutBackdrop: {
+      position: "absolute" as const,
+      top: 0,
+      right: 0,
+      bottom: 0,
+      left: 0,
+      backgroundColor: colors.accentForeground,
+      opacity: 0.2,
+    },
+    primaryShortcutText: {
+      fontSize: 11,
+      lineHeight: 16,
+      fontWeight: "500" as const,
+      color: colors.accentForeground,
+    },
     ghostText: { fontSize: 14, color: colors.foregroundMuted },
     ghostTextHovered: { fontSize: 14, color: colors.foreground },
     rowLabelMuted: {

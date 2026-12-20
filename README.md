@@ -28,6 +28,8 @@ paseo plugin reload annotations
 | `index.client.tsx`       | App     | Wires the store, the composer pills, and the chat features                      |
 | `client/store.ts`        | App     | Client copy of the annotations; changes apply locally, then persist             |
 | `client/pill.tsx`        | App     | "N annotations" composer pill and its panel, on every platform                  |
+| `client/shortcut.tsx`    | App     | Native Paseo actions, scoped keybindings, and Command Center items (>0.19.2)    |
+| `client/shortcuts-config.ts` | App | Default shortcut combos shared across client modules                            |
 | `client/web/`            | App     | Desktop and browser only: selection toolbar, annotation card, badges, send hook |
 | `client/actions.ts`      | App     | Sending messages and starting a new chat through the Paseo SDK                  |
 | `index.server.ts`        | Daemon  | RPC handlers                                                                    |
@@ -41,6 +43,25 @@ Paseo 0.11.1 has no plugin API for chat selections, the message box, or chat dec
 - `send-hook.ts` appends waiting annotations to the composer on Enter or the send button, and takes them back out when the key did not send.
 
 With the plugin on several hosts, each installation only handles chats of agents on its own host (`client/agents.ts`).
+
+## Shortcuts
+
+On Paseo apps newer than 0.19.2, every annotation action is registered through Paseo's native shortcut API and can be rebound or cleared under **Settings → Shortcuts**. Older apps skip registration and keep working without shortcuts.
+
+`Mod` is `Cmd` on macOS and `Ctrl` on Windows and Linux.
+
+| Action                           | Scope      | Default                 | Command Center |
+| -------------------------------- | ---------- | ----------------------- | -------------- |
+| Add selection to chat            | Selection  | `Mod+L`                 | No             |
+| Ask about selection in new chat  | Selection  | `Mod+Shift+L`           | No             |
+| Copy selection as Markdown       | Selection  | `Mod+Shift+C`           | No             |
+| Delete open annotation           | Annotation | `Mod+Shift+X`           | No             |
+| Send pending annotations         | Pending    | `Mod+Shift+Enter`       | Yes            |
+| Clear pending annotations        | Pending    | `Alt+Shift+Backspace`   | Yes            |
+| Next pending annotation          | Pending    | `Mod+Alt+]`             | Yes            |
+| Previous pending annotation      | Pending    | `Mod+Alt+[`             | Yes            |
+
+`Mod+L` is scoped to an active chat selection, so Paseo's default focus-composer shortcut keeps working whenever no chat text is selected. While a card is open, `Enter` (in the comment field) or `Mod+Enter` submits, `Shift+Enter` inserts a newline, and `Escape` closes it.
 
 ## Credits
 

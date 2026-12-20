@@ -14,6 +14,7 @@
 import { copyText } from "@getpaseo/plugin/client/react-native";
 import type { Annotation } from "../../shared/annotations";
 import { logError } from "../log";
+import type { ShortcutActionId } from "../shortcuts-config";
 import {
   CHAT_SCROLL,
   agentIdAround,
@@ -46,6 +47,9 @@ export interface Passage extends PassageSource {
 export interface PopoverActions {
   /** Whether the selected chat's agent lives on this installation's host. */
   owns(agentId: string): boolean;
+  selectionChanged(agentId: string | null): void;
+  openAnnotationChanged(open: { agentId: string; id: string } | null): void;
+  shortcutLabel(actionId: ShortcutActionId): string | null;
   add(passage: Passage, comment: string): Promise<void>;
   ask(passage: Passage, comment: string): Promise<void>;
   save(annotation: Annotation, comment: string): Promise<void>;
@@ -60,6 +64,16 @@ export interface Popover {
    * the passage's current position so the card follows the chat as it scrolls.
    */
   showAnnotation(annotation: Annotation, anchor: () => DomRect | null, reference: DomElement): void;
+  /** Opens the "Add to chat" card for the current chat selection; false if none. */
+  addSelection(): boolean;
+  /** Opens the "Ask in new chat" card for the current chat selection; false if none. */
+  askSelection(): boolean;
+  /** Copies the current chat selection as Markdown; false if none. */
+  copySelection(): boolean;
+  /** Deletes the currently open annotation card; false if none is open. */
+  deleteOpenAnnotation(): boolean;
+  /** Saves unsaved edits in an open pending annotation card without closing it. */
+  savePendingEdit(): void;
   dispose(): void;
 }
 
@@ -131,15 +145,28 @@ const POPOVER_CSS = `
   border-color: var(--colors-accent);
   color: var(--colors-accent-foreground);
 }
+.shortcut {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--colors-foreground) 8%, transparent);
+  color: var(--colors-foreground-muted);
+  font-family: inherit;
+  font-size: 11px;
+  line-height: 16px;
+  font-weight: 500;
+}
+.shortcut:empty { display: none; }
 `;
 
 const MARKUP = `
 <style>${SURFACE_CSS}${POPOVER_CSS}</style>
 <div class="surface panel" data-view="toolbar">
   <div class="toolbar" role="toolbar" aria-label="Annotate selection">
-    <button class="item" data-action="add">Add to chat</button>
+    <button class="item" data-action="add">Add to chat<kbd class="shortcut" data-shortcut="add"></kbd></button>
     <span class="divider" aria-hidden="true"></span>
-    <button class="item" data-action="ask">Ask in new chat</button>
+    <button class="item" data-action="ask">Ask in new chat<kbd class="shortcut" data-shortcut="ask"></kbd></button>
     <span class="divider" aria-hidden="true"></span>
     <button class="icon-button" data-action="copy" title="Copy" aria-label="Copy selection">${icon("copy")}</button>
   </div>
@@ -152,7 +179,7 @@ const MARKUP = `
     <div class="comment"></div>
     <div class="error" role="alert"></div>
     <div class="actions">
-      <button class="action ghost" data-action="remove">Delete</button>
+      <button class="action ghost" data-action="remove">Delete<kbd class="shortcut" data-shortcut="delete"></kbd></button>
       <button class="action ghost" data-action="cancel">Cancel</button>
       <button class="action default" data-action="submit"></button>
     </div>
@@ -216,6 +243,25 @@ export function installPopover(actions: PopoverActions): Popover {
   const draft = createDraftHighlight();
 
   let mode: Mode = { kind: "hidden" };
+  let selectedAgentId: string | null = null;
+  const setSelectedAgent = (agentId: string | null) => {
+    if (selectedAgentId === agentId) return;
+    selectedAgentId = agentId;
+    actions.selectionChanged(agentId);
+  };
+  let openAnnotation: { agentId: string; id: string } | null = null;
+  const setOpenAnnotation = (next: { agentId: string; id: string } | null) => {
+    if (openAnnotation?.agentId === next?.agentId && openAnnotation?.id === next?.id) return;
+    openAnnotation = next;
+    actions.openAnnotationChanged(next);
+  };
+  const refreshShortcutHints = () => {
+    for (const id of ["add", "ask", "delete"] as const) {
+      root.querySelector(`[data-shortcut="${id}"]`)!.textContent = actions.shortcutLabel(id) ?? "";
+    }
+    const copyLabel = actions.shortcutLabel("copy");
+    button("copy").title = copyLabel ? `Copy (${copyLabel})` : "Copy";
+  };
   let busy = false;
   let pending = 0;
   let flashTimer = 0;
@@ -260,6 +306,8 @@ export function installPopover(actions: PopoverActions): Popover {
     web.window.clearTimeout(flashTimer);
     const closing = mode;
     mode = { kind: "hidden" };
+    setSelectedAgent(null);
+    setOpenAnnotation(null);
     cardChat = null;
     cardAnchor = null;
     draft?.clear();
@@ -279,6 +327,9 @@ export function installPopover(actions: PopoverActions): Popover {
 
   const showToolbar = (selected: Selected) => {
     mode = { kind: "toolbar", selected };
+    setSelectedAgent(selected.passage.agentId);
+    setOpenAnnotation(null);
+    refreshShortcutHints();
     button("copy").innerHTML = icon("copy");
     open("toolbar", selected.anchor);
     place(selected.first, "above", "center");
@@ -286,6 +337,8 @@ export function installPopover(actions: PopoverActions): Popover {
 
   const openCompose = (intent: "add" | "ask", selected: Selected) => {
     mode = { kind: "compose", intent, selected };
+    setSelectedAgent(null);
+    setOpenAnnotation(null);
     open("card", selected.anchor);
     cardChat = selected.passage.transcript;
     draft?.clear();
@@ -313,7 +366,13 @@ export function installPopover(actions: PopoverActions): Popover {
   };
 
   const showAnnotation = (annotation: Annotation, anchor: () => DomRect | null, reference: DomElement) => {
+    if (mode.kind === "annotation" && mode.annotation.id !== annotation.id) {
+      actions.closed(mode.annotation);
+    }
     mode = { kind: "annotation", annotation };
+    setSelectedAgent(null);
+    setOpenAnnotation({ agentId: annotation.agentId, id: annotation.id });
+    refreshShortcutHints();
     draft?.clear();
     open("card", reference);
     cardChat = reference;
@@ -415,7 +474,12 @@ export function installPopover(actions: PopoverActions): Popover {
       event.preventDefault();
       event.stopPropagation();
       hide();
-    } else if (event.key === "Enter" && !event.shiftKey && !event.altKey && event.target === field) {
+    } else if (
+      event.key === "Enter" &&
+      !event.shiftKey &&
+      !event.altKey &&
+      (event.target === field || ((event.ctrlKey || event.metaKey) && !field.hidden))
+    ) {
       event.preventDefault();
       event.stopPropagation();
       submit();
@@ -455,13 +519,95 @@ export function installPopover(actions: PopoverActions): Popover {
   // Show on release, not while dragging; hide as soon as the selection goes.
   // Selections made without a pointer drag (keyboard, a touch long-press)
   // show the toolbar once they settle.
+  const resolveActiveSelection = (): Selected | null => {
+    if (mode.kind === "toolbar") {
+      const { selected } = mode;
+      if (!selected.passage.transcript.isConnected || !isVisible(selected.passage.transcript)) {
+        hide();
+        return null;
+      }
+      return selected;
+    }
+    if (mode.kind === "hidden") {
+      const selected = readSelection(host, actions.owns);
+      if (!selected || !isVisible(selected.passage.transcript)) {
+        setSelectedAgent(null);
+        return null;
+      }
+      web.window.clearTimeout(pending);
+      pending = 0;
+      return selected;
+    }
+    return null;
+  };
+
+  const addSelection = (): boolean => {
+    const selected = resolveActiveSelection();
+    if (!selected) return false;
+    openCompose("add", selected);
+    return true;
+  };
+
+  const askSelection = (): boolean => {
+    const selected = resolveActiveSelection();
+    if (!selected) return false;
+    openCompose("ask", selected);
+    return true;
+  };
+
+  const copySelection = (): boolean => {
+    if (mode.kind === "toolbar") {
+      const { selected } = mode;
+      if (!selected.passage.transcript.isConnected || !isVisible(selected.passage.transcript)) {
+        hide();
+        return false;
+      }
+      copy();
+      return true;
+    }
+    if (mode.kind === "hidden") {
+      const selected = readSelection(host, actions.owns);
+      if (!selected || !isVisible(selected.passage.transcript)) {
+        setSelectedAgent(null);
+        return false;
+      }
+      web.window.clearTimeout(pending);
+      pending = 0;
+      copyText(selected.passage.quote.trim()).catch((cause: unknown) =>
+        logError("Could not copy the selection", cause),
+      );
+      return true;
+    }
+    return false;
+  };
+
+  const deleteOpenAnnotation = (): boolean => {
+    if (mode.kind !== "annotation" || busy) return false;
+    const target = mode.annotation;
+    void run(() => actions.remove(target));
+    return true;
+  };
+
+  const savePendingEdit = (): void => {
+    if (mode.kind !== "annotation" || mode.annotation.status !== "pending" || busy) return;
+    const text = field.value.trim();
+    if (text === mode.annotation.comment) return;
+    void actions
+      .save(mode.annotation, text)
+      .catch((cause: unknown) => logError("Could not save annotation", cause));
+  };
+
   const onSelectionChange: DomListener = () => {
     const selection = web.window.getSelection();
     if (!selection || selection.isCollapsed) {
+      setSelectedAgent(null);
       if (mode.kind === "toolbar" && !mode.copied) hide();
       return;
     }
-    if (!pointerDown && (mode.kind === "hidden" || mode.kind === "toolbar")) schedule(SELECTION_SETTLE_MS);
+    if (!pointerDown && (mode.kind === "hidden" || mode.kind === "toolbar")) {
+      setSelectedAgent(readSelectionAgentId(host, actions.owns));
+      schedule(SELECTION_SETTLE_MS);
+    }
   };
   const onViewportChange: DomListener = () => {
     if (mode.kind === "toolbar") schedule();
@@ -481,9 +627,17 @@ export function installPopover(actions: PopoverActions): Popover {
   const watchCard = () => {
     watchFrame = 0;
     if (cardChat && !(cardChat.isConnected && isVisible(cardChat))) hide();
+    else if (
+      mode.kind === "toolbar" &&
+      !(mode.selected.passage.transcript.isConnected && isVisible(mode.selected.passage.transcript))
+    ) {
+      hide();
+    }
   };
   const cardObserver = new web.MutationObserver(() => {
-    if (cardChat && watchFrame === 0) watchFrame = window.requestAnimationFrame(watchCard);
+    if ((cardChat || mode.kind === "toolbar") && watchFrame === 0) {
+      watchFrame = window.requestAnimationFrame(watchCard);
+    }
   });
   cardObserver.observe(document.body, {
     childList: true,
@@ -494,7 +648,14 @@ export function installPopover(actions: PopoverActions): Popover {
 
   return {
     showAnnotation,
+    addSelection,
+    askSelection,
+    copySelection,
+    deleteOpenAnnotation,
+    savePendingEdit,
     dispose() {
+      setSelectedAgent(null);
+      setOpenAnnotation(null);
       window.clearTimeout(pending);
       window.clearTimeout(flashTimer);
       document.removeEventListener("pointerdown", onPointerDown, true);
@@ -511,6 +672,25 @@ export function installPopover(actions: PopoverActions): Popover {
       host.remove();
     },
   };
+}
+
+/**
+ * The agent owning the live selection, without reading passage text or
+ * triggering a synthetic copy event.
+ */
+function readSelectionAgentId(ignore: DomElement, owns: (agentId: string) => boolean): string | null {
+  const selection = web.window.getSelection();
+  if (!selection || selection.isCollapsed || selection.rangeCount !== 1) return null;
+  if (!selection.toString().trim()) return null;
+
+  const range = selection.getRangeAt(0);
+  const start = elementOf(range.startContainer);
+  const end = elementOf(range.endContainer);
+  if (!start || !end || ignore.contains(start)) return null;
+  const transcript = start.closest(CHAT_SCROLL);
+  if (!transcript || !isVisible(transcript) || end.closest(CHAT_SCROLL) !== transcript) return null;
+  const agentId = agentIdAround(transcript);
+  return agentId && owns(agentId) ? agentId : null;
 }
 
 /**
