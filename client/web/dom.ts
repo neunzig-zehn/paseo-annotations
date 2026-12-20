@@ -51,6 +51,9 @@ const CODE_SURFACE = "[data-pmono]";
 const OPEN_AGENT_EVENT = "paseo:web-notification-click";
 /** Where the app keeps Settings; the legacy key predates the current one. */
 const APP_SETTINGS_KEYS = ["@paseo:app-settings", "@paseo:settings"];
+/** Where the app stores user keyboard shortcut overrides. */
+const SHORTCUT_OVERRIDES_KEY = "@paseo:keyboard-shortcut-overrides";
+const PLUGIN_SHORTCUT_PREFIX = "plugin-annotations/";
 
 // ---------------------------------------------------------------------------
 // Declarations
@@ -241,6 +244,7 @@ interface Web {
   Highlight?: new () => DomHighlight;
   CSS?: { highlights?: { set(name: string, highlight: DomHighlight): void; delete(name: string): void } };
   localStorage: { getItem(key: string): string | null };
+  navigator?: { readonly platform?: string; readonly userAgent?: string };
 }
 
 /** Typed by the declarations above; only read after `isWebDom()` passed. */
@@ -361,6 +365,101 @@ export function readSendBehavior(): "interrupt" | "steer" | "queue" {
     }
   }
   return "steer";
+}
+
+const SHORTCUT_KEY_LABELS: Record<string, string> = {
+  Backspace: "⌫",
+  Enter: "⏎",
+  Escape: "Esc",
+  Esc: "Esc",
+  Space: "␣",
+  ArrowLeft: "←",
+  Left: "←",
+  ArrowRight: "→",
+  Right: "→",
+  ArrowUp: "↑",
+  Up: "↑",
+  ArrowDown: "↓",
+  Down: "↓",
+};
+
+const MAC_MODIFIER_ORDER = ["ctrl", "alt", "shift", "mod", "meta"] as const;
+const MAC_MODIFIER_LABELS: Record<string, string> = {
+  ctrl: "⌃",
+  alt: "⌥",
+  shift: "⇧",
+  mod: "⌘",
+  meta: "⌘",
+};
+const NON_MAC_MODIFIER_LABELS: Record<string, string> = {
+  ctrl: "Ctrl",
+  alt: "Alt",
+  shift: "Shift",
+  mod: "Ctrl",
+  meta: "Win",
+};
+
+/** Formatted display label for a plugin shortcut, respecting user overrides and unassignments. */
+export function readShortcutLabel(actionId: string, fallback: string): string | null {
+  let combo: string | null = fallback;
+  try {
+    const raw = web.localStorage.getItem(SHORTCUT_OVERRIDES_KEY);
+    if (raw !== null) {
+      const overrides: unknown = JSON.parse(raw);
+      if (overrides && typeof overrides === "object") {
+        const key = `${PLUGIN_SHORTCUT_PREFIX}${actionId}`;
+        if (Object.prototype.hasOwnProperty.call(overrides, key)) {
+          const override = (overrides as Record<string, unknown>)[key];
+          if (override === null || override === "") return null;
+          if (typeof override === "string") {
+            const trimmed = override.trim();
+            combo = trimmed ? trimmed : null;
+          }
+        }
+      }
+    }
+  } catch {
+    // Unreadable overrides fall back to the default combo.
+  }
+  return combo ? formatShortcutCombo(combo) : null;
+}
+
+function formatShortcutCombo(combo: string): string {
+  const isMac = /mac|iphone|ipad|ipod/i.test(
+    web.navigator?.platform || web.navigator?.userAgent || "",
+  );
+  const steps = combo
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((step) => formatShortcutStep(step, isMac));
+  return steps.join(" ");
+}
+
+function formatShortcutStep(step: string, isMac: boolean): string {
+  const parts = step.split("+").filter(Boolean);
+  const keyLabel = (part: string) =>
+    SHORTCUT_KEY_LABELS[part] ?? (part.length === 1 ? part.toUpperCase() : part);
+  const normalized = parts.map((part) => {
+    const lower = part.toLowerCase();
+    return lower === "cmd" ? "meta" : lower;
+  });
+  if (isMac) {
+    const modSet = new Set(normalized.filter((part) => part in MAC_MODIFIER_LABELS));
+    const mods = MAC_MODIFIER_ORDER.filter((mod) => modSet.has(mod)).map(
+      (mod) => MAC_MODIFIER_LABELS[mod]!,
+    );
+    const keys = parts
+      .filter((_, index) => !(normalized[index]! in MAC_MODIFIER_LABELS))
+      .map(keyLabel);
+    return `${mods.join("")}${keys.join("")}`;
+  }
+  return parts
+    .map((part, index) => {
+      const mod = NON_MAC_MODIFIER_LABELS[normalized[index]!];
+      return mod ?? keyLabel(part);
+    })
+    .join("+");
 }
 
 export interface PassageSource {

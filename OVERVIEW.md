@@ -8,6 +8,14 @@ Select text in a chat and a small toolbar appears:
 
 While the card is open the selected text stays marked in the chat. Waiting annotations get numbered blue badges on their passages. Click a badge or the tinted text to edit or delete an annotation. The pill opens a panel like Tasks and Subagents that lists the waiting annotations, with Clear all and Send now below them.
 
+## Keyboard shortcuts
+
+On Paseo apps newer than 0.19.2, all annotation actions have keyboard shortcuts that you can view, change, or clear in Settings → Shortcuts:
+
+- While chat text is selected: `Cmd+L`/`Ctrl+L` opens Add to chat, `Cmd+Shift+L`/`Ctrl+Shift+L` opens Ask in new chat, and `Cmd+Shift+C`/`Ctrl+Shift+C` copies the selection as Markdown. Outside a chat selection, `Cmd+L`/`Ctrl+L` keeps Paseo's default focus-composer behavior.
+- While an annotation card is open: `Enter` (in the field) or `Cmd+Enter`/`Ctrl+Enter` saves, `Shift+Enter` starts a new line, `Escape` closes, and `Cmd+Shift+X`/`Ctrl+Shift+X` deletes an open annotation.
+- While pending annotations exist: `Cmd+Shift+Enter`/`Ctrl+Shift+Enter` sends them, `Alt+Shift+Backspace` clears them, and `Cmd+Alt+]`/`Ctrl+Alt+]` or `Cmd+Alt+[`/`Ctrl+Alt+[` jumps to the next or previous visible pending annotation. Those four actions also appear in the Command Center.
+
 ## Where it works
 
 Selecting text, highlights, badges, and adding annotations to your message work in the desktop app and in the browser. On iOS and Android the pill and its panel work, but text selection uses the system menu, which a plugin cannot extend.
