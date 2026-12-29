@@ -4,7 +4,7 @@
  * Paseo has no plugin API for chat selections, the message box, or chat
  * decorations, so the web client reads and writes the app's own markup. Every
  * host selector is listed in this file; when a Paseo release renames one, this
- * is the place to fix. Checked against Paseo 0.11.1.
+ * is the place to fix. Checked against Paseo 0.22 and 0.23.
  *
  * The plugin typechecks without the DOM library, so the browser APIs it uses
  * are declared here by hand and reached through `web`. Only code under
@@ -27,17 +27,26 @@ export const MESSAGE_ID_ATTRIBUTE = "data-message-id";
 /** The message bodies inside rows; they tell a user message from an assistant one. */
 export const USER_MESSAGE = '[data-testid="user-message"]';
 const ASSISTANT_MESSAGE = '[data-testid="assistant-message"]';
-/** The composer and its textarea. Every retained chat has one, visible or not. */
+/** The composer. Every retained chat has one, visible or not. */
 export const COMPOSER_ROOT = '[data-testid="message-input-root"]';
-export const COMPOSER = "textarea[data-composer-input]";
+/**
+ * Paseo 0.22 and earlier: a textarea. Paseo 0.23 replaced it with a Tiptap
+ * prompt editor (contenteditable) marked with `data-prompt-editor`.
+ */
+export const COMPOSER = "textarea[data-composer-input], [data-prompt-editor]";
+/** Plugin-written ownership marker, placed by the agent's composer pill. */
+export const COMPOSER_AGENT_ATTRIBUTE = "data-annotations-agent-id";
 /** A split-view pane; its tab row names the agent whose chat it shows. */
 const PANE = '[data-testid^="workspace-pane-"]';
 const ACTIVE_AGENT_TAB = '[data-testid^="workspace-tab-agent_"][aria-selected="true"]';
 const AGENT_TAB_PREFIX = "workspace-tab-agent_";
 /** React's per-node fiber property (React 17 and later). */
 const REACT_FIBER_PREFIX = "__reactFiber$";
-/** The chat's `agentId` owner sits a few dozen components above its DOM nodes. */
-const FIBER_DEPTH = 120;
+/**
+ * The chat's `agentId` owner sits above the composer. Paseo 0.22's composer
+ * tree is deeper, so keep the walk comfortably above the old 120-node limit.
+ */
+const FIBER_DEPTH = 500;
 /** The visible workspace, named `workspace-deck-entry-<serverId>:<workspaceId>`. */
 const DECK_ENTRY = '[data-testid^="workspace-deck-entry-"]';
 const DECK_ENTRY_PREFIX = "workspace-deck-entry-";
@@ -51,6 +60,7 @@ const CODE_SURFACE = "[data-pmono]";
 const OPEN_AGENT_EVENT = "paseo:web-notification-click";
 /** Where the app keeps Settings; the legacy key predates the current one. */
 const APP_SETTINGS_KEYS = ["@paseo:app-settings", "@paseo:settings"];
+export type ComposerSendShortcut = "enter" | "mod-enter";
 
 // ---------------------------------------------------------------------------
 // Declarations
@@ -84,6 +94,7 @@ export interface DomKeyboardEvent extends DomEvent {
   readonly metaKey: boolean;
   readonly altKey: boolean;
   readonly isComposing: boolean;
+  readonly repeat: boolean;
 }
 
 export type DomListener = (event: DomEvent) => void;
@@ -287,10 +298,32 @@ export function nearestUnique(from: DomElement, selector: string): DomElement | 
  * of the pane is the fallback, on wide layouts only.
  */
 export function agentIdAround(element: DomElement): string | null {
+  // The composer pill knows its agentId and writes it on the composer root.
+  // This avoids walking Paseo's increasingly deep React component tree.
+  const marked = element.closest(`[${COMPOSER_AGENT_ATTRIBUTE}]`)?.getAttribute(COMPOSER_AGENT_ATTRIBUTE);
+  if (marked) return marked;
   const fromReact = agentIdFromFiber(element);
   if (fromReact) return fromReact;
   const testId = nearestUnique(element, ACTIVE_AGENT_TAB)?.getAttribute("data-testid");
   return testId?.startsWith(AGENT_TAB_PREFIX) ? testId.slice(AGENT_TAB_PREFIX.length) || null : null;
+}
+
+/** Marks the composer root that owns a plugin composer-pill icon. */
+export function composerRootAround(element: DomElement): DomElement | null {
+  const unique = nearestUnique(element, COMPOSER_ROOT);
+  if (unique) return unique;
+  const pane = element.closest(PANE);
+  const visible = pane
+    ? Array.from(pane.querySelectorAll(COMPOSER_ROOT)).filter(isVisible)
+    : [];
+  return visible.length === 1 ? visible[0]! : null;
+}
+
+/** Marks the composer root owned by a plugin pill mounted in its track bar. */
+export function tagComposerOwner(node: unknown, agentId: string): void {
+  if (!agentId || !node || typeof node !== "object" || !("closest" in node)) return;
+  const root = composerRootAround(node as DomElement);
+  root?.setAttribute(COMPOSER_AGENT_ATTRIBUTE, agentId);
 }
 
 function agentIdFromFiber(element: DomElement): string | null {
@@ -361,6 +394,28 @@ export function readSendBehavior(): "interrupt" | "steer" | "queue" {
     }
   }
   return "steer";
+}
+
+/**
+ * Paseo 0.22 and later let users choose Enter or Cmd/Ctrl+Enter as the send
+ * shortcut. The plugin must not treat a configured newline Enter as a send attempt.
+ */
+export function readComposerSendShortcut(): ComposerSendShortcut {
+  for (const key of APP_SETTINGS_KEYS) {
+    try {
+      const raw = web.localStorage.getItem(key);
+      if (raw === null) continue;
+      const settings: unknown = JSON.parse(raw);
+      const value =
+        settings && typeof settings === "object" && "sendShortcut" in settings
+          ? settings.sendShortcut
+          : undefined;
+      return value === "mod-enter" ? "mod-enter" : "enter";
+    } catch {
+      // Fall back to the historical default.
+    }
+  }
+  return "enter";
 }
 
 export interface PassageSource {
